@@ -23,7 +23,7 @@ AFFECT /qt/qml/xofm/libs/toolbar/qml/SettingsMenu.qml
                     // page synchronously and guards it throughout the request.
                     root.foldout.visible = false;
                     try {
-                        replyBroker.sendSimpleSignal("reply$start", "");
+                        replyBroker.sendSimpleSignal("reply$start", "menu");
                     } catch (error) {
                         console.warn("[reply] Could not reach the extension");
                     }

@@ -19,6 +19,7 @@
 #include <QMetaMethod>
 #include <QMetaProperty>
 #include <QTimer>
+#include "managed330.h"
 #include "inserter.inc"
 #include "layout.h"
 #include "response.h"
@@ -69,10 +70,11 @@ QImage memoryCapture() {
 QImage capture(const QString &path, bool forceLegacy=false) {
     require(diaryGuard(), "Cancelled or page changed");
 
-    if(!forceLegacy && QFile::exists(base+"/fast-capture-verified")) {
+    if(!replyManagedModel && !forceLegacy && QFile::exists(base+"/fast-capture-verified")) {
         auto image=memoryCapture();if(!image.isNull())return image;
     }
     QFile::remove(path);
+    require(rm_shot$screenshotHandler != nullptr, "The screenshot extension is not loaded");
     QByteArray arg = (path + ",0,0").toUtf8();
     char *result = rm_shot$screenshotHandler(arg.data());
     bool started = result && QByteArray(result) == "success";
@@ -90,8 +92,8 @@ QImage capture(const QString &path, bool forceLegacy=false) {
 
 // Exclude the native toolbar from question pixels and page-change comparisons.
 // Its busy icon can update immediately after a fast trigger, without changing ink.
-QImage questionPixels(const QImage &screen) {
-    const QRect area=diaryCaptureArea();QImage image=screen.copy(area);
+QImage questionPixels(const QImage &screen, const QRect &area = diaryCaptureArea()) {
+    QImage image=screen.copy(area);
     runOnGuiSync([&]{
         // No overlay to mask in the public edition.
         QPainter painter(&image);
@@ -160,22 +162,38 @@ void work() {
         runOnGuiSync([&]{if(auto document=objectProperty(originView,"document"))notebookId=document->property("id").toString();});
         require(!notebookId.isEmpty(),"Cannot identify notebook for agent routing");
         DiaryTutorSession tutor(base,"/home/root/.local/share/reply",notebookId);
+        QRect area;
         runOnGuiSync([&]{
             for(auto object:runtimeObjects())if(isVisibleObject(object) && controllerProperty(object,"controller")==originController && QString(object->metaObject()->className()).contains("DeviceSceneView")) {
-                inkViewportObject=object;inkViewport=diaryInkMapping(object);break;
+                inkViewportObject=object;inkViewport=diaryInkMapping(object);
+                if constexpr (replyManagedModel) {
+                    auto item=qobject_cast<QQuickItem*>(object);
+                    if (item && originView->property("notePage").toBool()) {
+                        const QSize wanted=managedReplyCanvas(replyManagedModel);
+                        const QRectF sceneBounds=item->mapRectToScene(item->boundingRect());
+                        // Refuse split-screen, differently scaled and embedded scenes.
+                        if (sceneBounds.width() >= wanted.width()-8 &&
+                            sceneBounds.height() >= wanted.height()-80) {
+                            area=managedReplyInkArea(replyManagedModel,item->mapRectToScene(
+                                object->property("availableSceneRect").toRectF()));
+                        }
+                    }
+                } else {
+                    area=diaryCaptureArea();
+                }
+                break;
             }
         });
-        require(!inkViewport.isEmpty(),"Cannot establish page viewport");
+        require(!inkViewport.isEmpty() && !area.isEmpty(),"Open a full-screen portrait notebook");
         state("Reading page...");
         auto screen=capture(temp.path()+"/question.png");
         qInfo("[reply] Capture ready at %lld ms",timing.elapsed());
-        require(screen.size()==diaryCanvasSize(),
-                "Paper Pro port requires portrait (1620 x 2160)");
+        require(screen.size()==(replyManagedModel ? managedReplyCanvas(replyManagedModel) : diaryCanvasSize()),
+                "Captured dimensions do not match the portrait device profile");
         QSize canvas;
         runOnGuiSync([&] {canvas=activeCanvasSize();});
         require(canvas==screen.size(), "Screen/input coordinates differ; refusing to draw");
-        const QRect area=diaryCaptureArea();
-        QImage question=questionPixels(screen);
+        QImage question=questionPixels(screen,area);
         int last=lastInkRow(question);
         runOnGuiSync([&]{if(!feedbackRect.isEmpty())last=qMax(last,feedbackRect.bottom()-area.y());});
         require(last>=0, "Write a question on a blank page first");
@@ -189,9 +207,8 @@ void work() {
         auto checkPage=[&] {
             if(pageChecked)return;
             state("Checking page...");
-            auto current=capture(temp.path()+"/check.png");auto checked=questionPixels(current);
+            auto current=capture(temp.path()+"/check.png");auto checked=questionPixels(current,area);
             if(current.size()!=screen.size() || checked!=question) {
-                question.save("/tmp/reply-question-before.png");checked.save("/tmp/reply-question-after.png");
                 throw std::runtime_error("Page changed while thinking; tap the wand again");
             }
             require(diaryGuard(),"Cancelled or page changed");pageChecked=true;
@@ -214,11 +231,12 @@ void work() {
             checkPage();require(diaryGuard(),"Cancelled or page changed");
             qInfo("[reply] Streaming ink starts at %lld ms",timing.elapsed());
             state("Writing black ink... tap stop to cancel");
-            auto result=writeLiveInk(rendered.image,QPointF(area.x(),top+streamHeight),screen.size());
+            auto result=writeLiveInk(rendered.image,QPointF(area.x(),top+streamHeight),screen.size(),area);
             if(!result.value("ok").toBool())throw std::runtime_error(result.value("message").toString().toStdString());
             streamImages.append(rendered.image);streamHeight+=rendered.image.height();
         };
         auto streamDelta=[&](const QString &delta) {
+            if constexpr (replyManagedModel) return; // Preflight the entire answer before any ink.
             streamRaw+=delta;require(streamRaw.size()<=64000,"Oversized answer stream");
             auto partial=diaryPartialAnswer(streamRaw);
             if(partial.fields.value("kind")!="text" || !partial.fields.contains("command"))return;
@@ -233,9 +251,14 @@ void work() {
             writeChunk(prefix.mid(streamedText.size()).trimmed());streamedText=prefix;
         };
         DiaryAnswer resultAnswer;
-        if(demo) resultAnswer.text="This is a handwriting test. Live answers will work after you configure an OpenAI API key.";
+        if(demo) resultAnswer.text=replyManagedModel ? "rePly ink test" :
+            "This is a handwriting test. Live answers will work after you configure an OpenAI API key.";
         else resultAnswer=decodeDiaryAnswer(answer(question.copy(0,0,question.width(),qMin(question.height(),last+32)),config,qMin(9,available/60),tutor,streamDelta));
         if(!demo)diaryRequireFreshSearch(resultAnswer);
+        if constexpr (replyManagedModel) {
+            require(!resultAnswer.search && !resultAnswer.image && !resultAnswer.plot && resultAnswer.diagram.isEmpty(),
+                    "This build writes plain answers only");
+        }
         DiaryWebAnswer web;
         if(resultAnswer.search) {
             require(config.value("provider").toString("openai")=="openai","Web search requires OpenAI in this release");
@@ -325,7 +348,7 @@ void work() {
         else if(live) {
             qInfo("[reply] Writing starts at %lld ms",timing.elapsed());
             state("Writing black ink... tap stop to cancel");
-            result=writeLiveInk(ink,QPointF(area.x(),top),screen.size());
+            result=writeLiveInk(ink,QPointF(area.x(),top),screen.size(),area);
         } else {
         state("Inserting image...");
         result=insertSceneImage(QJsonObject{{"path",imagePath},{"coordinateSpace","screen"},
@@ -366,6 +389,10 @@ static bool diaryGuard() {
     return valid;
 }
 extern "C" char *diary_start(const char *arg) {
+    if constexpr (replyManagedModel) {
+        if (!arg || QByteArray(arg) != "menu")
+            return response(failure("manual-only", "Open Ask rePly from Notebook settings"));
+    }
     ++gestureGeneration;
     if(busy.exchange(true)) return response(QJsonObject{{"ok",false},{"message","Already busy"}});
     feedbackShow(false);
@@ -377,6 +404,8 @@ extern "C" char *diary_start(const char *arg) {
         auto context=findActivePage();
         originController=context.controller; originView=context.documentView; originPage=context.pageId;
         valid=originController && originView && !originPage.isEmpty();
+        if constexpr (replyManagedModel)
+            valid=valid && originView->property("notePage").toBool();
     });
     if(!valid) {busy=false; state("Open a notebook page first"); return response(QJsonObject{{"ok",false}});}
     feedbackShow(true);
@@ -386,13 +415,14 @@ extern "C" char *diary_start(const char *arg) {
 }
 extern "C" char *diary_cancel(const char *) { ++gestureGeneration; cancelled=true; feedbackShow(false); return response(QJsonObject{{"ok",true}}); }
 extern "C" char *diary_status(const char *) {
-    startPenMonitor();
+    if constexpr (!replyManagedModel) startPenMonitor();
     QFile config(base+"/config.json");
     bool demo=config.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(config.readAll()).object().value("demo_mode").toBool();
     QMutexLocker lock(&stateMutex);
-    return response(QJsonObject{{"busy",busy.load()},{"autoSend",autoSend.load()},{"monitorReady",monitorReady.load()},{"autoDiagnostic",autoDiagnostic()},{"message",message=="ChatGPT" && demo ? "ChatGPT (demo)" : message}});
+    return response(QJsonObject{{"busy",busy.load()},{"autoSend",!replyManagedModel && autoSend.load()},{"monitorReady",monitorReady.load()},{"autoDiagnostic",autoDiagnostic()},{"message",message=="ChatGPT" && demo ? "ChatGPT (demo)" : message}});
 }
 extern "C" char *diary_auto(const char *) {
+    if constexpr (replyManagedModel) return response(QJsonObject{{"autoSend",false}});
     startPenMonitor();++gestureGeneration;autoSend=!autoSend.load();
     QSaveFile file(base+"/interaction.json");
     if(file.open(QIODevice::WriteOnly)) {
@@ -404,16 +434,30 @@ extern "C" char *diary_auto(const char *) {
 extern "C" char _xovi_shouldLoad() {
     if (QSysInfo::currentCpuArchitecture() != "arm64") { qWarning() << "[reply] Unsupported CPU" << QSysInfo::currentCpuArchitecture(); return false; }
     QFile hardware("/sys/firmware/devicetree/base/model");
-    if (!hardware.open(QIODevice::ReadOnly) || !hardware.readAll().startsWith("reMarkable Ferrari")) { qWarning("[reply] Hardware identity check failed"); return false; }
+    if (!hardware.open(QIODevice::ReadOnly)) return false;
+    auto model=hardware.readAll();
+    if (model.endsWith('\0')) model.chop(1);
     QFile version("/etc/os-release");
     if (!version.open(QIODevice::ReadOnly)) { qWarning("[reply] Cannot read firmware identity"); return false; }
-    const auto firmwareLines=version.readAll().split('\n');
-    if (!firmwareLines.contains("IMG_VERSION=\"3.29.0.153\"") && !firmwareLines.contains("IMG_VERSION=\"3.29.1.0\"")) { qWarning("[reply] Firmware identity check failed"); return false; }
+    const auto release=version.readAll();
+    const auto firmwareLines=release.split('\n');
+    if constexpr (replyManagedModel) {
+        if (!managedReplyMatches(model, release)) return false;
+    } else {
+        if (model != "reMarkable Ferrari") return false;
+        if (!firmwareLines.contains("IMG_VERSION=\"3.29.0.153\"") && !firmwareLines.contains("IMG_VERSION=\"3.29.1.0\"")) { qWarning("[reply] Firmware identity check failed"); return false; }
+    }
     const bool supported = dlsym(RTLD_DEFAULT,"_Z21qRegisterResourceDataiPKhS0_S0_")!=nullptr;
     qInfo("[reply] Paper Pro runtime check: Qt resources %s", supported ? "available" : "unavailable");
     return supported;
 }
 extern "C" char *diary_probe(const char *arg) {
+    if constexpr (replyManagedModel) {
+        if (!arg || QByteArray(arg) != "managed-health")
+            return response(failure("manual-only", "Diagnostic action unavailable"));
+        return response(QJsonObject{{"ok",rm_shot$screenshotHandler != nullptr},
+                    {"model",replyManagedModel},{"firmware","3.30.0.115"}});
+    }
     if(arg && QByteArray(arg)=="capture-check") {
         if(busy.exchange(true))return response(failure("busy","Already busy"));
         cancelled=false;

@@ -15,7 +15,7 @@ const models = {
 };
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
-function qualifyMenu({ model, stock, table, resources, diff, peers }) {
+function qualifyMenu({ model, stock, table, resources, diff, peers, outputDiff }) {
   assert(Object.hasOwn(models, model), 'Expect ferrari or chiappa');
   const stockHash = sha(stock);
   assert.equal(stockHash, models[model], 'Stock binary is not the exact target');
@@ -37,11 +37,12 @@ function qualifyMenu({ model, stock, table, resources, diff, peers }) {
     const qml = fs.readFileSync(composed, 'utf8');
     assert.equal((qml.match(/objectName: "reply-answer-button"/g) || []).length, 1);
     for (const expected of ['qsTr("Ask rePly")', 'shouldShow: root.notePage',
-      'replyBroker.sendSimpleSignal("reply$start", "")', 'id: utilityTools', 'id: managementToolLoader']) {
+      'replyBroker.sendSimpleSignal("reply$start", "menu")', 'id: utilityTools', 'id: managementToolLoader']) {
       assert(qml.includes(expected), 'Missing expected menu entry: ' + expected);
     }
     assert(!qml.includes('reply$status'), 'A preview must not start the pen monitor on render');
     run('qmlformat', ['--ignore-settings', composed]);
+    if (outputDiff) fs.copyFileSync(candidate, outputDiff, fs.constants.COPYFILE_EXCL);
     return { model, firmware, stockSha256: stockHash, tableSha256: tableHash,
       stockMenuSha256: input, composedMenuSha256: sha(composed), peerCount: peers.length,
       qualification: 'offline menu composition and QML parse only' };

@@ -29,7 +29,7 @@ QML composition, native module loading, and actual pen behavior.
   The existing native release is Pro-specific. A matching input device
   name is not a proof of coordinates, firmware behavior, or safe pen output.
 
-## 3.30.0.115 candidate
+## 3.30.0.115 managed build
 
 The notebook settings menu is a stable, extracted component on both tested
 models. The candidate adds a native-style **Ask rePly** action for notebook
@@ -37,4 +37,17 @@ pages without taking up a toolbar slot, and sends no request until a tap.
 `qualifyMenu` hashes and composes it on each model's exact QML resource
 table, alongside the supplied peer overlays, then parses the result with
 Qt. The standalone archive intentionally does not ship this candidate.
-See [candidate verification](docs/PORT-3300115.md) for scope and remaining gates.
+`build-managed-330.sh` cross-builds a native payload for a single model and
+leaves the released binary unchanged. `managedReplyMatches` checks the native
+model/firmware pair; `managedReplyInkArea` clips to the current notebook
+viewport. `writeLiveInk` preflights the whole managed answer before writing
+and disables automatic scrolling or new pages. The managed entry admits
+only an explicit menu request; its health check cannot capture or write ink.
+
+`install-managed-330.cjs` verifies each SSH identity, existing stock binary
+and overlay set, then publishes an encrypted rollback archive with a verified
+round trip. `managed-tablet-330.sh` tests libraries outside xochitl, builds a
+private additive runtime, and installs a transient XOVI_ROOT override only.
+The prior runtime and preload policy stay intact. Startup must pass service
+and XOVI broker checks or the watchdog removes only the new override.
+See [managed verification](docs/PORT-3300115.md) for the acceptance boundary.

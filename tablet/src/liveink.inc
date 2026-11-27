@@ -87,7 +87,12 @@ struct DiaryPenScope {
         });return ok;
     }
 };
-QJsonObject writeLiveInk(const QImage &image,const QPointF &offset,const QSize &canvas) {
+QJsonObject writeLiveInk(const QImage &image,const QPointF &offset,const QSize &canvas,
+                        const QRect &safeArea = {}) {
+    if constexpr (replyManagedModel) {
+        if (safeArea.isEmpty() || !QRectF(safeArea).contains(QRectF(offset,QSizeF(image.size()))))
+            return failure("no-space","Not enough room for the answer on this page");
+    }
     auto paths=letterPaths(image);
     if(!diaryGuard())return failure("cancelled","Cancelled before writing");
     bool stableViewport=false;
@@ -109,7 +114,7 @@ QJsonObject writeLiveInk(const QImage &image,const QPointF &offset,const QSize &
         if(section.empty())continue;
         double top=1e9,bottom=-1e9;
         for(const auto &path:section)for(auto point:path){top=std::min(top,point.y());bottom=std::max(bottom,point.y());}
-        for(int attempt=0;offset.y()+bottom-inkScrollPixels>=1930 && attempt<12;++attempt) {
+        for(int attempt=0;!replyManagedModel && offset.y()+bottom-inkScrollPixels>=1930 && attempt<12;++attempt) {
             if(!diaryGuard())return failure("cancelled","Cancelled before scrolling");
             bool moved=false,atEnd=false;
             runOnGuiSync([&]{
@@ -144,7 +149,8 @@ QJsonObject writeLiveInk(const QImage &image,const QPointF &offset,const QSize &
             QThread::msleep(120);
         }
         QPointF position=offset-QPointF(0,inkScrollPixels);
-        if(position.y()+top<80 || position.y()+bottom>=1930)return failure("scroll","Unable to fit this ink section safely");
+        if(!replyManagedModel && (position.y()+top<80 || position.y()+bottom>=1930))
+            return failure("scroll","Unable to fit this ink section safely");
         auto result=drawLetterPaths(section,position,canvas);
         if(!result.value("ok").toBool())return result;
     }

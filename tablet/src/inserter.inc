@@ -675,6 +675,8 @@ QJsonObject insertText(const QJsonObject &request)
 
 struct InputDevice {
     int fd = -1;
+    int minX = 0;
+    int minY = 0;
     int maxX = 0;
     int maxY = 0;
     bool rotated = false;
@@ -734,6 +736,13 @@ std::unique_ptr<InputDevice> openInputDevice(const QString &overridePath, QStrin
 
     input_absinfo xInfo{};
     input_absinfo yInfo{};
+    if constexpr (replyManagedModel) {
+        char name[128]{};
+        if (::ioctl(device->fd, EVIOCGNAME(sizeof(name)), name) < 0 || QByteArray(name) != "Elan marker input") {
+            if (error) *error = "Cannot verify the marker input device";
+            return nullptr;
+        }
+    }
     if (::ioctl(device->fd, EVIOCGABS(ABS_X), &xInfo) < 0 ||
         ::ioctl(device->fd, EVIOCGABS(ABS_Y), &yInfo) < 0) {
         if (error)
@@ -743,7 +752,9 @@ std::unique_ptr<InputDevice> openInputDevice(const QString &overridePath, QStrin
     }
     device->maxX = xInfo.maximum;
     device->maxY = yInfo.maximum;
-    if (device->maxX <= 0 || device->maxY <= 0) {
+    device->minX = replyManagedModel ? xInfo.minimum : 0;
+    device->minY = replyManagedModel ? yInfo.minimum : 0;
+    if (device->maxX <= device->minX || device->maxY <= device->minY) {
         if (error)
             *error = "pen device reported invalid axis limits";
         return nullptr;
@@ -795,8 +806,8 @@ QPoint screenToInput(const InputDevice &device, const QPointF &point, const QSiz
         };
     }
     return {
-        qRound(nx * device.maxX),
-        qRound(ny * device.maxY),
+        device.minX + qRound(nx * (device.maxX - device.minX)),
+        device.minY + qRound(ny * (device.maxY - device.minY)),
     };
 }
 

@@ -12,6 +12,8 @@
 - Verify capture, pen position and cancellation in a disposable notebook; only
   then qualify writing, undo, scrolling, continuation, and the optional
   zigzag gesture. Never require a firmware downgrade.
+- Bring up each managed build in local demo mode first. No provider credential
+  is required for installation, and a demo does not send notebook data.
 
 * Changed requirements
 - The standalone beta previously allowed its temporary isolated XOVI policy
@@ -19,11 +21,8 @@
   home-directory port needs separate installation and rollback.
 
 * Next steps
-1. Use the exact model stock hash and peer QMDs to qualify the notebook action.
-2. Qualify screenshot and pen I/O independently for each model, including
-   coordinate orientation, bounds and collisions with physical pen events.
-3. Build and test the native payload and its imports in isolation before
-   authorizing any persistent setting or active extension changes.
-4. Run the shared-runtime acceptance against disposable notes, with encrypted
-   rollback and an independent watchdog. Keep the public allowlists closed
-   until then.
+1. Verify the local demo, placement, undo and cancellation in a disposable
+   notebook on each model. A loaded module is not physical pen acceptance.
+2. Enable a configured provider only after the chosen capture-to-ink flow works.
+3. Consider restoring optional gesture, scrolling and page continuation after
+   testing each against the independently qualified runtime.
